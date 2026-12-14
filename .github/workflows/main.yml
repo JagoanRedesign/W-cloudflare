@@ -1,0 +1,48 @@
+
+name: Cloudflare - Deploy All Workers
+
+on:
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-multi-account
+  cancel-in-progress: false
+
+jobs:
+  deploy-all:
+    name: Deploy / Update All Workers
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      CF_ACCOUNT_1_ID: ${{ secrets.CF_ACCOUNT_1_ID }}
+      CF_ACCOUNT_1_TOKEN: ${{ secrets.CF_ACCOUNT_1_TOKEN }}
+
+      CF_ACCOUNT_2_ID: ${{ secrets.CF_ACCOUNT_2_ID }}
+      CF_ACCOUNT_2_TOKEN: ${{ secrets.CF_ACCOUNT_2_TOKEN }}
+
+      
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Check Script
+        run: npm run check
+
+      - name: Deploy All Workers
+        run: npm run update
