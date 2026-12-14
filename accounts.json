@@ -1,17 +1,16 @@
 [
   {
     "name": "akun-1",
-    "accountIdEnv": "CF_ACCOUNT_1_ID",
-    "apiTokenEnv": "CF_ACCOUNT_1_TOKEN",
+    "accountIdEnv": "cfk_gpd2Kn3Czn6ELqrfH5lPDrEmaTdXllvSoMcn69Vw81adc1dd",
+    "apiTokenEnv": "cfut_AZGF6spsvKsV6avzPVEVHI6SgJ4GcESidU7QVQrJbff58e60",
     "workerName": "bot",
     "databaseName": "DB"
   },
   {
     "name": "akun-2",
-    "accountIdEnv": "CF_ACCOUNT_2_ID",
-    "apiTokenEnv": "CF_ACCOUNT_2_TOKEN",
+    "accountIdEnv": "cfk_h04UqLlFF5ULymrM2UlCQcnvybeX3uIBsC5dstNl5eedb439",
+    "apiTokenEnv": "cfut_sc4RlNCsu8Sm6jfS1L0rpXeJurXuhPdHuyBjtyOK547b4a30",
     "workerName": "bot",
     "databaseName": "DB"
   }
 ]
-
