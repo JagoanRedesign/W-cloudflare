@@ -1,0 +1,15 @@
+{
+  "name": "cloudflare-multi-account-manager",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "node scripts/deploy-all.js",
+    "check": "node --check scripts/deploy-all.js",
+    "update": "node scripts/deploy-all.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "wrangler": "^4.0.0"
+  }
+}
