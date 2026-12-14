@@ -3,15 +3,15 @@
     "name": "akun-1",
     "accountIdEnv": "CF_ACCOUNT_1_ID",
     "apiTokenEnv": "CF_ACCOUNT_1_TOKEN",
-    "workerName": "my-worker",
-    "databaseName": "my-database"
+    "workerName": "bot",
+    "databaseName": "DB"
   },
   {
     "name": "akun-2",
     "accountIdEnv": "CF_ACCOUNT_2_ID",
     "apiTokenEnv": "CF_ACCOUNT_2_TOKEN",
-    "workerName": "my-worker",
-    "databaseName": "my-database"
+    "workerName": "bot",
+    "databaseName": "DB"
   }
 ]
 
