@@ -1,135 +1,308 @@
+
 import "dotenv/config";
+
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(__dirname, "..");
-const accountsPath = path.join(root, "accounts.json");
-const generatedRoot = path.join(root, ".generated");
-const apiBase = "https://api.cloudflare.com/client/v4";
-const compatibilityDate = "2026-12-14";
+const ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  ".."
+);
+
+const API = "https://api.cloudflare.com/client/v4";
+const ACCOUNTS_FILE = path.join(ROOT, "accounts.json");
+const GENERATED_DIR = path.join(ROOT, ".generated");
+
+const SOURCE_DIR = path.join(ROOT, "src");
+const MIGRATIONS_DIR = path.join(ROOT, "migrations");
+
+const COMPATIBILITY_DATE = "2026-12-14";
+
+// ==================================================
+// UTILITIES
+// ==================================================
 
 function fail(message) {
   throw new Error(message);
 }
 
+function log(message) {
+  console.log(`[Cloudflare] ${message}`);
+}
+
+function checkFile(file) {
+  if (!fs.existsSync(file)) {
+    fail(`File tidak ditemukan: ${file}`);
+  }
+}
+
 function run(command, args, env) {
   console.log(`\n$ ${command} ${args.join(" ")}`);
+
   const result = spawnSync(command, args, {
-    cwd: root,
+    cwd: ROOT,
     env,
+    encoding: "utf8",
     stdio: "inherit",
-    shell: process.platform === "win32"
+    shell: false
   });
+
+  if (result.error) {
+    fail(result.error.message);
+  }
+
   if (result.status !== 0) {
-    fail(`Perintah gagal (exit ${result.status}): ${command}`);
+    fail(`Perintah gagal dengan exit code ${result.status}`);
   }
 }
+
+// ==================================================
+// CLOUDFLARE API
+// ==================================================
 
 async function cfRequest(accountId, token, endpoint, options = {}) {
-  const response = await fetch(`${apiBase}${endpoint}`, {
-    ...options,
+  const response = await fetch(`${API}${endpoint}`, {
+    method: options.method || "GET",
     headers: {
       Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      ...(options.headers || {})
-    }
+      "Content-Type": "application/json"
+    },
+    body: options.body
+      ? JSON.stringify(options.body)
+      : undefined
   });
 
-  let body;
+  let data;
+
   try {
-    body = await response.json();
+    data = await response.json();
   } catch {
-    fail(`Cloudflare API mengembalikan respons bukan JSON (${response.status}).`);
+    fail(`Respons Cloudflare tidak valid: HTTP ${response.status}`);
   }
 
-  if (!response.ok || !body.success) {
-    const details = (body.errors || [])
-      .map(e => `${e.code}: ${e.message}`)
-      .join("; ");
-    fail(`Cloudflare API gagal untuk akun ${accountId}: ${details || response.status}`);
+  if (!response.ok || !data.success) {
+    const errors = (data.errors || [])
+      .map(error => `${error.code}: ${error.message}`)
+      .join(" | ");
+
+    fail(
+      `Cloudflare API gagal untuk akun ${accountId}: ${
+        errors || `HTTP ${response.status}`
+      }`
+    );
   }
-  return body.result;
+
+  return data.result;
 }
 
+// ==================================================
+// VALIDASI AKUN DAN TOKEN
+// ==================================================
+
+async function validateAccount(account) {
+  log(`Memeriksa ${account.name}`);
+
+  const accountId = process.env[account.accountIdEnv]?.trim();
+  const token = process.env[account.apiTokenEnv]?.trim();
+
+  if (!accountId) {
+    fail(`Secret ${account.accountIdEnv} belum diisi.`);
+  }
+
+  if (!token) {
+    fail(`Secret ${account.apiTokenEnv} belum diisi.`);
+  }
+
+  if (!/^[a-f0-9]{32}$/i.test(accountId)) {
+    fail(
+      `Account ID ${account.name} tidak valid. ` +
+      "Gunakan Account ID asli dari dashboard Cloudflare."
+    );
+  }
+
+  // Periksa akses token ke akun
+  await cfRequest(
+    accountId,
+    token,
+    `/accounts/${accountId}`
+  );
+
+  log(`Autentikasi ${account.name} berhasil`);
+
+  return {
+    accountId,
+    token
+  };
+}
+
+// ==================================================
+// CEK / BUAT D1 DATABASE
+// ==================================================
+
 async function ensureD1(accountId, token, databaseName) {
-  const list = await cfRequest(
-    accountId, token,
+  log(`Memeriksa database ${databaseName}`);
+
+  const databases = await cfRequest(
+    accountId,
+    token,
     `/accounts/${accountId}/d1/database?per_page=100`
   );
 
-  const existing = Array.isArray(list)
-    ? list.find(db => db.name === databaseName)
-    : null;
+  const existing = databases.find(
+    database => database.name === databaseName
+  );
 
   if (existing) {
-    console.log(`D1 sudah ada: ${databaseName} (${existing.uuid})`);
+    log(`D1 sudah tersedia: ${databaseName}`);
+
     return existing.uuid;
   }
 
+  log(`Membuat D1 baru: ${databaseName}`);
+
   const created = await cfRequest(
-    accountId, token,
+    accountId,
+    token,
     `/accounts/${accountId}/d1/database`,
     {
       method: "POST",
-      body: JSON.stringify({ name: databaseName })
+      body: {
+        name: databaseName
+      }
     }
   );
 
-  console.log(`D1 dibuat: ${databaseName} (${created.uuid})`);
+  if (!created.uuid) {
+    fail(`Database ${databaseName} berhasil dibuat tetapi UUID tidak ditemukan.`);
+  }
+
+  log(`D1 berhasil dibuat: ${databaseName}`);
+
   return created.uuid;
 }
 
-function writeAccountProject(account, accountId, databaseId) {
-  const dir = path.join(generatedRoot, account.name);
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(path.join(dir, "src"), { recursive: true });
-  fs.mkdirSync(path.join(dir, "migrations"), { recursive: true });
+// ==================================================
+// MEMBUAT KONFIGURASI WRANGLER
+// ==================================================
 
-  fs.copyFileSync(
-    path.join(root, "src", "index.js"),
-    path.join(dir, "src", "index.js")
+function prepareProject(account, accountId, databaseId) {
+  const projectDir = path.join(
+    GENERATED_DIR,
+    account.name
   );
-  const migrationsSource = path.join(root, "migrations");
-  for (const file of fs.readdirSync(migrationsSource)) {
-    if (file.endsWith(".sql")) {
-      fs.copyFileSync(
-        path.join(migrationsSource, file),
-        path.join(dir, "migrations", file)
-      );
-    }
+
+  fs.rmSync(projectDir, {
+    recursive: true,
+    force: true
+  });
+
+  const srcDir = path.join(projectDir, "src");
+  const migrationsDir = path.join(projectDir, "migrations");
+
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.mkdirSync(migrationsDir, { recursive: true });
+
+  // Salin kode Worker
+  fs.cpSync(SOURCE_DIR, srcDir, {
+    recursive: true
+  });
+
+  // Salin SQL migration
+  if (fs.existsSync(MIGRATIONS_DIR)) {
+    fs.cpSync(MIGRATIONS_DIR, migrationsDir, {
+      recursive: true
+    });
   }
 
   const config = {
-    "$schema": "node_modules/wrangler/config-schema.json",
     name: account.workerName,
     main: "src/index.js",
-    compatibility_date: compatibilityDate,
+    compatibility_date: COMPATIBILITY_DATE,
+
     account_id: accountId,
-    d1_databases: [{
-      binding: "DB",
-      database_name: account.databaseName,
-      database_id: databaseId,
-      migrations_dir: "migrations"
-    }]
+
+    d1_databases: [
+      {
+        binding: "DB",
+        database_name: account.databaseName,
+        database_id: databaseId,
+        migrations_dir: "migrations"
+      }
+    ]
   };
 
-  const configPath = path.join(dir, "wrangler.jsonc");
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n");
+  const configPath = path.join(
+    projectDir,
+    "wrangler.jsonc"
+  );
+
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify(config, null, 2)
+  );
+
   return configPath;
 }
 
+// ==================================================
+// MIGRATION D1
+// ==================================================
+
+function applyMigrations(account, configPath, env) {
+  log(`Menjalankan migration ${account.name}`);
+
+  run(
+    "npx",
+    [
+      "wrangler",
+      "d1",
+      "migrations",
+      "apply",
+      account.databaseName,
+      "--remote",
+      "--config",
+      configPath
+    ],
+    env
+  );
+
+  log(`Migration selesai: ${account.name}`);
+}
+
+// ==================================================
+// DEPLOY / UPDATE WORKER
+// ==================================================
+
+function deployWorker(account, configPath, env) {
+  log(`Deploy Worker ${account.workerName}`);
+
+  run(
+    "npx",
+    [
+      "wrangler",
+      "deploy",
+      "--config",
+      configPath
+    ],
+    env
+  );
+
+  log(`Worker berhasil di-deploy: ${account.name}`);
+}
+
+// ==================================================
+// PROSES SATU AKUN
+// ==================================================
+
 async function deployAccount(account, index) {
-  console.log(`\n========== ${account.name} (${index + 1}) ==========`);
+  console.log("\n======================================");
+  console.log(`AKUN ${index + 1}: ${account.name}`);
+  console.log("======================================");
 
-  const accountId = process.env[account.accountIdEnv];
-  const token = process.env[account.apiTokenEnv];
-
-  if (!accountId || !token) {
-    fail(`Variabel ${account.accountIdEnv} atau ${account.apiTokenEnv} belum diisi.`);
-  }
+  const { accountId, token } =
+    await validateAccount(account);
 
   const databaseId = await ensureD1(
     accountId,
@@ -137,71 +310,145 @@ async function deployAccount(account, index) {
     account.databaseName
   );
 
-  const configPath = writeAccountProject(account, accountId, databaseId);
+  const configPath = prepareProject(
+    account,
+    accountId,
+    databaseId
+  );
+
   const env = {
     ...process.env,
     CLOUDFLARE_ACCOUNT_ID: accountId,
     CLOUDFLARE_API_TOKEN: token
   };
 
-  run("npx", [
-    "wrangler", "d1", "migrations", "apply",
-    account.databaseName,
-    "--remote",
-    "--config", configPath
-  ], env);
+  // Update struktur database
+  applyMigrations(
+    account,
+    configPath,
+    env
+  );
 
-  run("npx", [
-    "wrangler", "deploy",
-    "--config", configPath
-  ], env);
+  // Buat atau update Worker
+  deployWorker(
+    account,
+    configPath,
+    env
+  );
 
-  console.log(`Selesai: ${account.name}`);
+  console.log(`\nBERHASIL: ${account.name}`);
 }
 
-async function main() {
-  if (!fs.existsSync(accountsPath)) {
-    fail("accounts.json belum ada. Salin accounts.example.json menjadi accounts.json.");
-  }
+// ==================================================
+// PROSES SEMUA AKUN
+// ==================================================
 
-  const accounts = JSON.parse(fs.readFileSync(accountsPath, "utf8"));
+async function main() {
+  console.log("======================================");
+  console.log("CLOUDFLARE MULTI ACCOUNT MANAGER");
+  console.log("DEPLOY / UPDATE ALL WORKERS");
+  console.log("======================================");
+
+  checkFile(ACCOUNTS_FILE);
+  checkFile(path.join(SOURCE_DIR, "index.js"));
+
+  const accounts = JSON.parse(
+    fs.readFileSync(ACCOUNTS_FILE, "utf8")
+  );
+
   if (!Array.isArray(accounts) || accounts.length === 0) {
-    fail("accounts.json harus berupa array yang berisi minimal satu akun.");
+    fail("accounts.json tidak berisi daftar akun.");
   }
 
   const names = new Set();
+
   for (const account of accounts) {
-    for (const key of ["name", "accountIdEnv", "apiTokenEnv", "workerName", "databaseName"]) {
-      if (!account[key]) fail(`Konfigurasi akun tidak lengkap: field ${key} wajib diisi.`);
+    const required = [
+      "name",
+      "accountIdEnv",
+      "apiTokenEnv",
+      "workerName",
+      "databaseName"
+    ];
+
+    for (const field of required) {
+      if (
+        typeof account[field] !== "string" ||
+        !account[field].trim()
+      ) {
+        fail(`Konfigurasi ${account.name || "akun"} tidak lengkap: ${field}`);
+      }
     }
-    if (names.has(account.name)) fail(`Nama akun duplikat: ${account.name}`);
+
+    if (names.has(account.name)) {
+      fail(`Nama akun duplikat: ${account.name}`);
+    }
+
     names.add(account.name);
   }
 
-  fs.mkdirSync(generatedRoot, { recursive: true });
+  fs.mkdirSync(GENERATED_DIR, {
+    recursive: true
+  });
 
-  let success = 0;
-  const failures = [];
+  const successful = [];
+  const failed = [];
 
   for (let i = 0; i < accounts.length; i++) {
+    const account = accounts[i];
+
     try {
-      await deployAccount(accounts[i], i);
-      success++;
+      await deployAccount(account, i);
+
+      successful.push(account.name);
     } catch (error) {
-      console.error(`GAGAL ${accounts[i].name}: ${error.message}`);
-      failures.push({ name: accounts[i].name, message: error.message });
+      console.error(
+        `\nGAGAL ${account.name}: ${error.message}`
+      );
+
+      failed.push({
+        name: account.name,
+        error: error.message
+      });
     }
   }
 
-  console.log("\n========== RINGKASAN ==========");
-  console.log(`Berhasil: ${success}/${accounts.length}`);
-  console.log(`Gagal: ${failures.length}/${accounts.length}`);
-  for (const item of failures) console.log(`- ${item.name}: ${item.message}`);
+  // ================================================
+  // HASIL AKHIR
+  // ================================================
 
-  if (failures.length) process.exitCode = 1;
+  console.log("\n======================================");
+  console.log("HASIL DEPLOYMENT");
+  console.log("======================================");
+
+  console.log(
+    `Berhasil: ${successful.length}/${accounts.length}`
+  );
+
+  successful.forEach(name => {
+    console.log(`OK: ${name}`);
+  });
+
+  console.log(
+    `Gagal: ${failed.length}/${accounts.length}`
+  );
+
+  failed.forEach(item => {
+    console.log(`ERROR: ${item.name} - ${item.error}`);
+  });
+
+  console.log("======================================");
+
+  if (failed.length > 0) {
+    process.exitCode = 1;
+  }
 }
 
+// ==================================================
+// START
+// ==================================================
+
 main().catch(error => {
-  console.error(error.message);
+  console.error("\nFATAL ERROR:", error.message);
   process.exitCode = 1;
 });
